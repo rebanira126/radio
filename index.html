@@ -59,6 +59,32 @@
         .x-btn-row .link-button { padding: 8px 14px; }
         .x-btn-row.group .link-button { background-color: #4a90e2; }
         .x-btn-row.group .link-button:hover { background-color: #357abd; }
+        .onair-box { background-color: #fff6fa; border: 2px solid #f8bbd0; border-radius: 10px; padding: 12px 14px; margin-bottom: 18px; }
+        .onair-title { font-weight: bold; color: #d81b60; font-size: 1.05em; margin-bottom: 8px; }
+        .onair-list { list-style: none; margin: 0; padding: 0; }
+        .onair-list li { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px dashed #f3c6d8; }
+        .onair-list li:first-child { border-top: none; }
+        .onair-time { flex: 0 0 auto; min-width: 3.6em; font-weight: bold; font-size: 1.05em; color: #333; font-variant-numeric: tabular-nums; }
+        .onair-main { flex: 1 1 auto; min-width: 0; }
+        .onair-name { font-weight: bold; color: #333; word-break: break-word; }
+        .onair-sub { font-size: 0.8em; color: #888; }
+        .onair-status { display: inline-block; margin-left: 6px; padding: 1px 7px; font-size: 0.75em; font-weight: bold; border-radius: 10px; vertical-align: middle; white-space: nowrap; }
+        .onair-status.live { background-color: #e53935; color: #fff; }
+        .onair-status.soon { background-color: #ffb300; color: #fff; }
+        .onair-list li.done { opacity: 0.5; }
+        .onair-empty { color: #888; font-size: 0.9em; padding: 4px 0; border-top: none !important; }
+        .onair-week { margin-top: 8px; font-size: 0.92em; }
+        .onair-week summary { cursor: pointer; color: #d81b60; font-weight: bold; font-size: 0.9em; }
+        .onair-date { display: block; font-size: 0.8em; color: #d81b60; }
+        .onair-note { font-size: 0.75em; color: #aaa; margin-top: 6px; }
+        .tab-badge { display: inline-block; margin-left: 4px; min-width: 1.4em; padding: 0 5px; font-size: 0.75em; line-height: 1.4em; border-radius: 10px; background-color: #e53935; color: #fff; }
+        @media screen and (max-width: 600px) {
+            .onair-box { padding: 10px; }
+            .onair-list li { gap: 8px; }
+            .onair-name { font-size: 0.9em; }
+            .onair-list .link-button { padding: 5px 8px; font-size: 0.75em; }
+        }
+        .onair-list .link-button { flex: 0 0 auto; white-space: nowrap; }
     </style>
     <script>
         function openTab(evt, tabId) {
@@ -118,8 +144,96 @@
             });
         }
 
+        // 個別番組の配信予定（各行の data-onair="YYYY/MM/DD HH:MM|メモ; ..." を日本時間として扱う）
+        function jstParts(ms) {
+            var d = new Date(ms + 9 * 3600000);
+            return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), w: d.getUTCDay(), hh: d.getUTCHours(), mm: d.getUTCMinutes() };
+        }
+        function pad2(n) { return (n < 10 ? "0" : "") + n; }
+        var WEEK = ["日", "月", "火", "水", "木", "金", "土"];
+
+        function collectOnair() {
+            var items = [];
+            document.querySelectorAll("#tab-program tr[data-onair]").forEach(function(row) {
+                row.getAttribute("data-onair").split(";").forEach(function(entry) {
+                    entry = entry.trim();
+                    var m = entry.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})\s+(\d{1,2}):(\d{2})(?:\|(.*))?$/);
+                    if (!m) { return; }
+                    var start = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) - 9 * 3600000;
+                    var nameEl = row.querySelector(".col-name");
+                    var targetEl = row.querySelector(".col-target");
+                    var roleEl = targetEl ? targetEl.querySelector(".role") : null;
+                    var target = targetEl ? targetEl.textContent.replace(roleEl ? roleEl.textContent : "", "").trim() : "";
+                    var link = row.querySelector(".col-link a");
+                    items.push({
+                        start: start,
+                        name: nameEl ? nameEl.textContent.trim() : "",
+                        target: target,
+                        note: (m[6] || "").trim(),
+                        href: link ? link.href : "#",
+                        label: link ? link.textContent.trim() : "見る"
+                    });
+                });
+            });
+            items.sort(function(a, b) { return a.start - b.start; });
+            return items;
+        }
+
+        function onairItemHtml(it, now, showDate) {
+            var p = jstParts(it.start);
+            var time = (showDate ? '<span class="onair-date">' + p.m + "/" + p.d + "(" + WEEK[p.w] + ")</span>" : "") + pad2(p.hh) + ":" + pad2(p.mm);
+            var diffMin = (it.start - now) / 60000;
+            var status = "", cls = "";
+            if (!showDate) {
+                if (diffMin <= 0 && diffMin > -120) { status = '<span class="onair-status live">配信中</span>'; }
+                else if (diffMin > 0 && diffMin <= 60) { status = '<span class="onair-status soon">あと' + Math.ceil(diffMin) + '分</span>'; }
+                else if (diffMin <= -120) { cls = ' class="done"'; }
+            }
+            var sub = it.target + (it.note ? " ／ " + it.note : "");
+            return '<li' + cls + '><span class="onair-time">' + time + '</span>' +
+                '<div class="onair-main"><div class="onair-name">' + escapeHtml(it.name) + status + '</div>' +
+                '<div class="onair-sub">' + escapeHtml(sub) + '</div></div>' +
+                '<a href="' + it.href + '" target="_blank" class="link-button">' + escapeHtml(it.label) + '</a></li>';
+        }
+        function escapeHtml(s) {
+            return s.replace(/[&<>"]/g, function(c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; });
+        }
+
+        function renderOnair() {
+            var todayEl = document.getElementById("onair-today");
+            var weekEl = document.getElementById("onair-week");
+            if (!todayEl) { return; }
+            var now = Date.now();
+            var t = jstParts(now);
+            var dayStart = Date.UTC(t.y, t.m - 1, t.d) - 9 * 3600000;
+            var dayEnd = dayStart + 86400000;
+            var items = collectOnair();
+            var today = items.filter(function(it) { return it.start >= dayStart && it.start < dayEnd; });
+            var week = items.filter(function(it) { return it.start >= dayEnd && it.start < dayEnd + 7 * 86400000; });
+
+            document.getElementById("onair-title").textContent = "📅 今日の配信（" + t.m + "/" + t.d + " " + WEEK[t.w] + "）";
+            todayEl.innerHTML = today.length
+                ? today.map(function(it) { return onairItemHtml(it, now, false); }).join("")
+                : '<li class="onair-empty">今日の配信予定はありません</li>';
+            weekEl.innerHTML = week.length
+                ? week.map(function(it) { return onairItemHtml(it, now, true); }).join("")
+                : '<li class="onair-empty">予定はまだ登録されていません</li>';
+
+            var btn = document.querySelector('.tab-btn[data-tab="tab-program"]');
+            if (btn) {
+                var badge = btn.querySelector(".tab-badge");
+                var upcoming = today.filter(function(it) { return it.start > now - 120 * 60000; }).length;
+                if (upcoming) {
+                    if (!badge) { badge = document.createElement("span"); badge.className = "tab-badge"; btn.appendChild(badge); }
+                    badge.textContent = upcoming;
+                } else if (badge) { badge.remove(); }
+            }
+        }
+
         document.addEventListener("DOMContentLoaded", function() {
             refreshDateColors();
+            renderOnair();
+            setInterval(renderOnair, 60000);
             var tabBtns = document.querySelectorAll(".tab-btn");
             tabBtns.forEach(function(btn) {
                 btn.addEventListener("click", function(e) {
@@ -396,6 +510,15 @@
 
     <!-- 個別番組タブ -->
     <div id="tab-program" class="tab-pane">
+        <div class="onair-box">
+            <div class="onair-title" id="onair-title">📅 今日の配信</div>
+            <ul class="onair-list" id="onair-today"></ul>
+            <details class="onair-week">
+                <summary>この先7日間の予定</summary>
+                <ul class="onair-list" id="onair-week"></ul>
+            </details>
+            <div class="onair-note">※時刻は配信ページの開始（開場）時刻。予定は毎日の更新チェックで追加しています</div>
+        </div>
         <h2>グループ・ユニット</h2>
         <table class="data-table">
             <thead><tr><th class="col-target">対象</th><th class="col-name">番組名</th><th class="col-date">最終更新日</th><th class="col-link">リンク</th></tr></thead>
@@ -408,15 +531,15 @@
         <table class="data-table">
             <thead><tr><th class="col-target">対象</th><th class="col-name">番組名</th><th class="col-date">最終更新日</th><th class="col-link">リンク</th></tr></thead>
             <tbody>
-                <tr><td class="col-target">久保ユリカ<span class="role">小泉花陽役</span></td><td class="col-name">久保ユリカのシカノコベース</td><td class="col-date"><span class="date-recent" data-date="2026/12/11">2026/12/11</span></td><td class="col-link"><a href="https://www.mellow-fan.com/user/shikanocobase" target="_blank" class="link-button">mellow-fanへ</a></td></tr>
+                <tr data-onair="2026/12/22 20:00"><td class="col-target">久保ユリカ<span class="role">小泉花陽役</span></td><td class="col-name">久保ユリカのシカノコベース</td><td class="col-date"><span class="date-recent" data-date="2026/12/11">2026/12/11</span></td><td class="col-link"><a href="https://www.mellow-fan.com/user/shikanocobase" target="_blank" class="link-button">mellow-fanへ</a></td></tr>
             </tbody>
         </table>
         <h2>Aqours</h2>
         <table class="data-table">
             <thead><tr><th class="col-target">対象</th><th class="col-name">番組名</th><th class="col-date">最終更新日</th><th class="col-link">リンク</th></tr></thead>
             <tbody>
-                <tr><td class="col-target">逢田梨香子<span class="role">桜内梨子役</span></td><td class="col-name">逢田梨香子「逢いたい！」</td><td class="col-date"><span class="date-normal" data-date="2026/11/25">2026/11/25</span><span class="guest">ゲスト:絵森彩</span></td><td class="col-link"><a href="https://ch.nicovideo.jp/rikakoaida-thetv" target="_blank" class="link-button">ニコニコへ</a></td></tr>
-                <tr><td class="col-target">小林愛香<span class="role">津島善子役</span></td><td class="col-name">小林愛香の「公開リハーサル」</td><td class="col-date"><span class="date-normal" data-date="2026/11/26">2026/11/26</span></td><td class="col-link"><a href="https://ch.nicovideo.jp/kobayashiaikanohamuriha" target="_blank" class="link-button">ニコニコへ</a></td></tr>
+                <tr data-onair="2026/12/23 19:50|ゲスト:結那"><td class="col-target">逢田梨香子<span class="role">桜内梨子役</span></td><td class="col-name">逢田梨香子「逢いたい！」</td><td class="col-date"><span class="date-normal" data-date="2026/11/25">2026/11/25</span><span class="guest">ゲスト:絵森彩</span></td><td class="col-link"><a href="https://ch.nicovideo.jp/rikakoaida-thetv" target="_blank" class="link-button">ニコニコへ</a></td></tr>
+                <tr data-onair="2026/12/18 20:20"><td class="col-target">小林愛香<span class="role">津島善子役</span></td><td class="col-name">小林愛香の「公開リハーサル」</td><td class="col-date"><span class="date-normal" data-date="2026/11/26">2026/11/26</span></td><td class="col-link"><a href="https://ch.nicovideo.jp/kobayashiaikanohamuriha" target="_blank" class="link-button">ニコニコへ</a></td></tr>
                 <tr><td class="col-target">降幡愛<span class="role">黒澤ルビィ役</span></td><td class="col-name">アニメのおしごと！</td><td class="col-date"><span class="date-normal" data-date="2026/11/28">2026/11/28</span><span class="guest">ゲスト:FLOW TAKE</span></td><td class="col-link"><a href="https://www.youtube.com/@%E3%82%A2%E3%83%8B%E3%83%A1%E3%81%AE%E3%81%8A%E3%81%97%E3%81%94%E3%81%A8" target="_blank" class="link-button">YouTubeへ</a></td></tr>
             </tbody>
         </table>
@@ -429,11 +552,11 @@
                 <tr><td class="col-target">前田佳織里<span class="role">桜坂しずく役</span></td><td class="col-name">前田佳織里の世界攻略計画</td><td class="col-date"><span class="date-recent" data-date="2026/12/10">2026/12/10</span></td><td class="col-link"><a href="https://nicochannel.jp/kaorin" target="_blank" class="link-button">ニコ生へ</a></td></tr>
                 <tr><td class="col-target">久保田未夢<span class="role">朝香果林役</span></td><td class="col-name">久保田未夢のNice to MEAT you &amp; YOU</td><td class="col-date"><span class="date-normal" data-date="2026/11/24">2026/11/24</span></td><td class="col-link"><a href="https://ch.nicovideo.jp/ch2640555" target="_blank" class="link-button">ニコニコへ</a></td></tr>
                 <tr><td class="col-target">久保田未夢<span class="role">朝香果林役</span></td><td class="col-name">クボタのYouTubeライブ</td><td class="col-date"><span class="date-normal" data-date="2026/12/02">2026/12/02</span></td><td class="col-link"><a href="https://www.youtube.com/@kubota_miyu/streams" target="_blank" class="link-button">YouTubeへ</a></td></tr>
-                <tr><td class="col-target">村上奈津実<span class="role">宮下愛役</span></td><td class="col-name">村上奈津実のなっチャンネル</td><td class="col-date"><span class="date-normal" data-date="2026/11/10">2026/11/10</span><span class="guest">ゲスト:野中ここな</span></td><td class="col-link"><a href="https://ch.nicovideo.jp/natyaaaaaaan" target="_blank" class="link-button">ニコニコへ</a></td></tr>
+                <tr data-onair="2026/12/17 19:55"><td class="col-target">村上奈津実<span class="role">宮下愛役</span></td><td class="col-name">村上奈津実のなっチャンネル</td><td class="col-date"><span class="date-normal" data-date="2026/11/10">2026/11/10</span><span class="guest">ゲスト:野中ここな</span></td><td class="col-link"><a href="https://ch.nicovideo.jp/natyaaaaaaan" target="_blank" class="link-button">ニコニコへ</a></td></tr>
                 <tr><td class="col-target">村上奈津実・田中ちえ美</td><td class="col-name">なっちゃんちぇみーのだらだらじかん</td><td class="col-date"><span class="date-recent" data-date="2026/12/13">2026/12/13</span></td><td class="col-link"><a href="https://www.mellow-fan.com/user/daradaratime" target="_blank" class="link-button">mellow-fanへ</a></td></tr>
                 <tr><td class="col-target">指出毬亜<span class="role">エマ・ヴェルデ役</span></td><td class="col-name">指出毬亜の指出とサシで</td><td class="col-date"><span class="date-recent" data-date="2026/12/09">2026/12/09</span><span class="guest">ゲスト:田中ちえ美</span></td><td class="col-link"><a href="https://www.youtube.com/playlist?list=PLp53u9OWgRZQBzMblgRGD9MHQB86z6wrw" target="_blank" class="link-button">YouTubeへ</a></td></tr>
-                <tr><td class="col-target">田中ちえ美<span class="role">天王寺璃奈役</span></td><td class="col-name">田中ちえ美の「スナックちえみ倶楽部」</td><td class="col-date"><span class="date-normal" data-date="2026/11/17">2026/11/17</span></td><td class="col-link"><a href="https://ch.nicovideo.jp/ch2645450" target="_blank" class="link-button">ニコニコへ</a></td></tr>
-                <tr><td class="col-target">小泉萌香<span class="role">三船栞子役</span></td><td class="col-name">小泉萌香のもえの~と ~moe's note~</td><td class="col-date"><span class="date-normal" data-date="2026/11/30">2026/11/30</span></td><td class="col-link"><a href="https://ch.nicovideo.jp/ch2646961" target="_blank" class="link-button">ニコニコへ</a></td></tr>
+                <tr data-onair="2026/12/16 20:55"><td class="col-target">田中ちえ美<span class="role">天王寺璃奈役</span></td><td class="col-name">田中ちえ美の「スナックちえみ倶楽部」</td><td class="col-date"><span class="date-normal" data-date="2026/11/17">2026/11/17</span></td><td class="col-link"><a href="https://ch.nicovideo.jp/ch2645450" target="_blank" class="link-button">ニコニコへ</a></td></tr>
+                <tr data-onair="2026/12/26 20:55|ゲスト:前田佳織里"><td class="col-target">小泉萌香<span class="role">三船栞子役</span></td><td class="col-name">小泉萌香のもえの~と ~moe's note~</td><td class="col-date"><span class="date-normal" data-date="2026/11/30">2026/11/30</span></td><td class="col-link"><a href="https://ch.nicovideo.jp/ch2646961" target="_blank" class="link-button">ニコニコへ</a></td></tr>
                 <tr><td class="col-target">小泉萌香<span class="role">三船栞子役</span></td><td class="col-name">岩田陽葵・小泉萌香 気の向くままに思うがままにっ！</td><td class="col-date"><span class="date-normal" data-date="2026/11/25">2026/11/25</span></td><td class="col-link"><a href="https://ch.nicovideo.jp/ch2640905" target="_blank" class="link-button">ニコニコへ</a></td></tr>
             </tbody>
         </table>
@@ -442,11 +565,11 @@
             <thead><tr><th class="col-target">対象</th><th class="col-name">番組名</th><th class="col-date">最終更新日</th><th class="col-link">リンク</th></tr></thead>
             <tbody>
                 <tr><td class="col-target">伊達さゆり<span class="role">澁谷かのん役</span></td><td class="col-name">伊達さゆりのあと8cmは伸ばせます！</td><td class="col-date"><span class="date-normal" data-date="2026/11/24">2026/11/24</span></td><td class="col-link"><a href="https://nicochannel.jp/dateno8noba" target="_blank" class="link-button">ニコ生へ</a></td></tr>
-                <tr><td class="col-target">ペイトン尚未<span class="role">平安名すみれ役</span></td><td class="col-name">ペイトン尚未の「クリエイト倶楽部」</td><td class="col-date"><span class="date-normal" data-date="2026/11/25">2026/11/25</span><span class="guest">ゲスト:遠藤璃菜</span></td><td class="col-link"><a href="https://nicochannel.jp/paytoncreate" target="_blank" class="link-button">ニコ生へ</a></td></tr>
+                <tr data-onair="2026/12/23 19:00|ゲスト:陽高真白"><td class="col-target">ペイトン尚未<span class="role">平安名すみれ役</span></td><td class="col-name">ペイトン尚未の「クリエイト倶楽部」</td><td class="col-date"><span class="date-normal" data-date="2026/11/25">2026/11/25</span><span class="guest">ゲスト:遠藤璃菜</span></td><td class="col-link"><a href="https://nicochannel.jp/paytoncreate" target="_blank" class="link-button">ニコ生へ</a></td></tr>
                 <tr><td class="col-target">青山なぎさ<span class="role">葉月恋役</span></td><td class="col-name">青山なぎさの勝手にIMO協会</td><td class="col-date"><span class="date-normal" data-date="2026/11/17">2026/11/17</span><span class="guest">ゲスト:坂野愛羽</span></td><td class="col-link"><a href="https://nicochannel.jp/nagisaaoyamaoimo" target="_blank" class="link-button">ニコ生へ</a></td></tr>
-                <tr><td class="col-target">鈴原希実<span class="role">桜小路きな子役</span></td><td class="col-name">鈴原希実のわたしの人生、のんフィクション。</td><td class="col-date"><span class="date-normal" data-date="2026/11/17">2026/11/17</span></td><td class="col-link"><a href="https://ch.nicovideo.jp/nozomisuzuhara" target="_blank" class="link-button">ニコニコへ</a></td></tr>
-                <tr><td class="col-target">大熊和奏<span class="role">若菜四季役</span></td><td class="col-name">大熊和奏のベアーズビーアンビシャス</td><td class="col-date"><span class="date-recent" data-date="2026/12/08">2026/12/08</span></td><td class="col-link"><a href="https://ch.nicovideo.jp/wakana-ambitious" target="_blank" class="link-button">ニコニコへ</a></td></tr>
-                <tr><td class="col-target">絵森彩<span class="role">鬼塚夏美役</span></td><td class="col-name">絵森彩のエモリアルCafe</td><td class="col-date"><span class="date-normal" data-date="2026/11/24">2026/11/24</span></td><td class="col-link"><a href="https://nicochannel.jp/emoriaya" target="_blank" class="link-button">ニコ生へ</a></td></tr>
+                <tr data-onair="2026/12/15 18:55"><td class="col-target">鈴原希実<span class="role">桜小路きな子役</span></td><td class="col-name">鈴原希実のわたしの人生、のんフィクション。</td><td class="col-date"><span class="date-normal" data-date="2026/11/17">2026/11/17</span></td><td class="col-link"><a href="https://ch.nicovideo.jp/nozomisuzuhara" target="_blank" class="link-button">ニコニコへ</a></td></tr>
+                <tr data-onair="2026/12/24 21:55|ベアーズBサイド（会員限定）"><td class="col-target">大熊和奏<span class="role">若菜四季役</span></td><td class="col-name">大熊和奏のベアーズビーアンビシャス</td><td class="col-date"><span class="date-recent" data-date="2026/12/08">2026/12/08</span></td><td class="col-link"><a href="https://ch.nicovideo.jp/wakana-ambitious" target="_blank" class="link-button">ニコニコへ</a></td></tr>
+                <tr data-onair="2026/12/23 20:00"><td class="col-target">絵森彩<span class="role">鬼塚夏美役</span></td><td class="col-name">絵森彩のエモリアルCafe</td><td class="col-date"><span class="date-normal" data-date="2026/11/24">2026/11/24</span></td><td class="col-link"><a href="https://nicochannel.jp/emoriaya" target="_blank" class="link-button">ニコ生へ</a></td></tr>
                 <tr><td class="col-target">結那<span class="role">ウィーン・マルガレーテ役</span></td><td class="col-name">ゆいなーんだそれ！探検隊</td><td class="col-date"><span class="date-normal" data-date="2026/12/01">2026/12/01</span><span class="guest">ゲスト:小林愛香</span></td><td class="col-link"><a href="https://nicochannel.jp/yuinatankentai" target="_blank" class="link-button">ニコ生へ</a></td></tr>
             </tbody>
         </table>
@@ -459,8 +582,8 @@
                 <tr><td class="col-target">菅叶和<span class="role">大沢瑠璃乃役</span></td><td class="col-name">菅叶和のカンがえるな、カンじろ！～Don't Think. Feel～</td><td class="col-date"><span class="date-normal" data-date="2026/11/24">2026/11/24</span></td><td class="col-link"><a href="https://nicochannel.jp/kan-kanna/" target="_blank" class="link-button">ニコ生へ</a></td></tr>
                 <tr><td class="col-target">月音こな<span class="role">藤島慈役</span></td><td class="col-name">月音こなのまだ本気出してないだけだから！</td><td class="col-date"><span class="date-recent" data-date="2026/12/08">2026/12/08</span></td><td class="col-link"><a href="https://nicochannel.jp/tsukine-kona/" target="_blank" class="link-button">ニコ生へ</a></td></tr>
                 <tr><td class="col-target">櫻井陽菜<span class="role">百生吟子役</span></td><td class="col-name">櫻井陽菜のひなぷちーの</td><td class="col-date"><span class="date-normal" data-date="2026/11/24">2026/11/24</span></td><td class="col-link"><a href="https://nicochannel.jp/hinappuccino" target="_blank" class="link-button">ニコ生へ</a></td></tr>
-                <tr><td class="col-target">三宅美羽<span class="role">セラス 柳田 リリエンフェルト役</span></td><td class="col-name">三宅美羽先生はたぬきでした。</td><td class="col-date"><span class="date-normal" data-date="2026/11/17">2026/11/17</span></td><td class="col-link"><a href="https://nicochannel.jp/miitanu2525/" target="_blank" class="link-button">ニコ生へ</a></td></tr>
-                <tr><td class="col-target">進藤あまね<span class="role">桂城泉役</span></td><td class="col-name">進藤あまねの「あまね部！」</td><td class="col-date"><span class="date-normal" data-date="2026/11/12">2026/11/12</span></td><td class="col-link"><a href="https://nicochannel.jp/amanebu2525/" target="_blank" class="link-button">ニコ生へ</a></td></tr>
+                <tr data-onair="2026/12/15 20:00|ゲスト:葉山風花"><td class="col-target">三宅美羽<span class="role">セラス 柳田 リリエンフェルト役</span></td><td class="col-name">三宅美羽先生はたぬきでした。</td><td class="col-date"><span class="date-normal" data-date="2026/11/17">2026/11/17</span></td><td class="col-link"><a href="https://nicochannel.jp/miitanu2525/" target="_blank" class="link-button">ニコ生へ</a></td></tr>
+                <tr data-onair="2026/12/25 20:00|ゲスト:遠藤璃菜"><td class="col-target">進藤あまね<span class="role">桂城泉役</span></td><td class="col-name">進藤あまねの「あまね部！」</td><td class="col-date"><span class="date-normal" data-date="2026/11/12">2026/11/12</span></td><td class="col-link"><a href="https://nicochannel.jp/amanebu2525/" target="_blank" class="link-button">ニコ生へ</a></td></tr>
             </tbody>
         </table>
         <h2>イキヅライブ！</h2>
@@ -470,7 +593,7 @@
                 <tr><td class="col-target">遠藤璃菜<span class="role">麻布麻衣役</span></td><td class="col-name">遠藤璃菜と野々村真白のあんkimoわたあめ</td><td class="col-date"><span class="date-normal" data-date="2026/11/17">2026/11/17</span></td><td class="col-link"><a href="https://nicochannel.jp/ankimowataame" target="_blank" class="link-button">ニコ生へ</a></td></tr>
                 <tr><td class="col-target">宮野芹<span class="role">五桐玲役</span></td><td class="col-name">宮野芹のここだけのヒミツやで！</td><td class="col-date"><span class="date-recent" data-date="2026/12/11">2026/12/11</span></td><td class="col-link"><a href="https://ch.nicovideo.jp/onetone" target="_blank" class="link-button">ニコニコへ</a></td></tr>
                 <tr><td class="col-target">坂野愛羽<span class="role">金澤奇跡役</span></td><td class="col-name">坂野愛羽のしゃけなべいべー！</td><td class="col-date"><span class="date-normal" data-date="2026/12/01">2026/12/01</span></td><td class="col-link"><a href="https://nicochannel.jp/ai-shake/" target="_blank" class="link-button">ニコ生へ</a></td></tr>
-                <tr><td class="col-target">瀬古梨愛<span class="role">調布のりこ役</span></td><td class="col-name">瀬古梨愛のリアクションは大きめで！</td><td class="col-date"><span class="date-normal" data-date="2026/11/23">2026/11/23</span></td><td class="col-link"><a href="https://nicochannel.jp/sekoria/" target="_blank" class="link-button">ニコ生へ</a></td></tr>
+                <tr data-onair="2026/12/15 20:00"><td class="col-target">瀬古梨愛<span class="role">調布のりこ役</span></td><td class="col-name">瀬古梨愛のリアクションは大きめで！</td><td class="col-date"><span class="date-normal" data-date="2026/11/23">2026/11/23</span></td><td class="col-link"><a href="https://nicochannel.jp/sekoria/" target="_blank" class="link-button">ニコ生へ</a></td></tr>
                 <tr><td class="col-target">小戸森穂花<span class="role">山田真緑役</span></td><td class="col-name">小戸森穂花のこととかそのほか</td><td class="col-date"><span class="date-normal" data-date="2026/12/01">2026/12/01</span><span class="guest">ゲスト:三宅美羽</span></td><td class="col-link"><a href="https://nicochannel.jp/kotomorihonoka/" target="_blank" class="link-button">ニコ生へ</a></td></tr>
             </tbody>
         </table>
@@ -478,7 +601,7 @@
         <table class="data-table">
             <thead><tr><th class="col-target">対象</th><th class="col-name">番組名</th><th class="col-date">最終更新日</th><th class="col-link">リンク</th></tr></thead>
             <tbody>
-                <tr><td class="col-target">河瀬詩<span class="role">斎藤ニコル役</span></td><td class="col-name">河瀬詩の"うたっけ！"</td><td class="col-date"><span class="date-normal" data-date="2026/11/27">2026/11/27</span></td><td class="col-link"><a href="https://nicochannel.jp/kawase-uta" target="_blank" class="link-button">ニコ生へ</a></td></tr>
+                <tr data-onair="2026/12/18 20:00"><td class="col-target">河瀬詩<span class="role">斎藤ニコル役</span></td><td class="col-name">河瀬詩の"うたっけ！"</td><td class="col-date"><span class="date-normal" data-date="2026/11/27">2026/11/27</span></td><td class="col-link"><a href="https://nicochannel.jp/kawase-uta" target="_blank" class="link-button">ニコ生へ</a></td></tr>
             </tbody>
         </table>
     </div>
