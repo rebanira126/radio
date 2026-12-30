@@ -130,6 +130,7 @@
                 });
                 sec.style.display = hasVisible ? "" : "none";
             });
+            if (typeof renderOnair === "function") { renderOnair(); }
         }
 
 
@@ -144,50 +145,94 @@
             });
         }
 
-        // 個別番組の配信予定（各行の data-onair="YYYY/MM/DD HH:MM|メモ; ..." を日本時間として扱う）
+        // 今日の配信・放送予定
+        //   data-onair="YYYY/MM/DD HH:MM|メモ; ..."  … 日時が決まった回（日本時間）
+        //   data-schedule="規則 [HH:MM]|メモ; ..."    … 定期の放送・更新
+        //       W:火        毎週火曜
+        //       B:2026/12/30 その日から隔週（2週ごと）
+        //       M:1木       毎月第1木曜（1〜5）
+        //       時刻は省略可（省略すると「更新」と表示）。24:00〜28:59 は深夜の表記（その曜日の深夜）
+        //   data-offair="YYYY/MM/DD; ..."            … 定期の回がお休みの放送日
+        // 1日の区切りはラジオと同じ朝5時（深夜25時の回はその前の日の分として出す）
+        var DAY_MS = 86400000, JST_MS = 9 * 3600000, DAY_START_MIN = 5 * 60;
         function jstParts(ms) {
-            var d = new Date(ms + 9 * 3600000);
+            var d = new Date(ms + JST_MS);
             return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), w: d.getUTCDay(), hh: d.getUTCHours(), mm: d.getUTCMinutes() };
         }
         function pad2(n) { return (n < 10 ? "0" : "") + n; }
         var WEEK = ["日", "月", "火", "水", "木", "金", "土"];
+        function dayKey(y, m, d) { return Date.UTC(y, m - 1, d) - JST_MS; }   // その日の 0:00（日本時間）
+        function broadcastDayOf(ms) { var p = jstParts(ms - DAY_START_MIN * 60000); return dayKey(p.y, p.m, p.d); }
+        function parseDate(s) { var m = s.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/); return m ? dayKey(+m[1], +m[2], +m[3]) : null; }
+        function parseTime(s) { var m = (s || "").match(/^(\d{1,2}):(\d{2})$/); return m ? (+m[1]) * 60 + (+m[2]) : null; }
 
-        function collectOnair() {
-            var items = [];
-            document.querySelectorAll("#tab-program tr[data-onair]").forEach(function(row) {
-                row.getAttribute("data-onair").split(";").forEach(function(entry) {
-                    entry = entry.trim();
-                    var m = entry.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})\s+(\d{1,2}):(\d{2})(?:\|(.*))?$/);
+        function rowInfo(row) {
+            var nameEl = row.querySelector(".col-name");
+            var targetEl = row.querySelector(".col-target");
+            var name = "", target = "";
+            if (nameEl) { var n = nameEl.cloneNode(true); n.querySelectorAll(".badge-ended").forEach(function(e) { e.remove(); }); name = n.textContent.trim(); }
+            if (targetEl) { var t = targetEl.cloneNode(true); t.querySelectorAll(".role").forEach(function(e) { e.remove(); }); target = t.textContent.trim(); }
+            var link = row.querySelector(".col-link a");
+            return { name: name, target: target, href: link ? link.href : "#", label: link ? link.textContent.trim() : "見る" };
+        }
+        function rowVisible(row) {
+            if (row.style.display === "none" || row.getAttribute("data-ended") === "true") { return false; }
+            var sec = row.closest(".category-section");
+            return !(sec && sec.style.display === "none");
+        }
+        function scheduleMatches(kind, spec, day) {
+            var p = jstParts(day);
+            if (kind === "W") { return WEEK[p.w] === spec; }
+            if (kind === "B") { var a = parseDate(spec); return a !== null && Math.round((day - a) / DAY_MS) % 14 === 0; }
+            if (kind === "M") { var m = spec.match(/^([1-5])([日月火水木金土])$/); return !!m && WEEK[p.w] === m[2] && Math.ceil(p.d / 7) === +m[1]; }
+            return false;
+        }
+
+        // 放送日 firstDay から days 日ぶんの回を集める
+        function collectOnair(tabId, firstDay, days) {
+            var items = [], lastDay = firstDay + days * DAY_MS;
+            document.querySelectorAll("#" + tabId + " tr[data-onair], #" + tabId + " tr[data-schedule]").forEach(function(row) {
+                if (!rowVisible(row)) { return; }
+                var info = rowInfo(row);
+                function push(day, min, note) {
+                    if (day < firstDay || day >= lastDay) { return; }
+                    items.push({ day: day, min: min, start: day + (min === null ? 0 : min * 60000), note: note,
+                        name: info.name, target: info.target, href: info.href, label: info.label });
+                }
+                (row.getAttribute("data-onair") || "").split(";").forEach(function(entry) {
+                    var m = entry.trim().match(/^(\d{4}\/\d{1,2}\/\d{1,2})\s+(\d{1,2}:\d{2})(?:\|(.*))?$/);
                     if (!m) { return; }
-                    var start = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) - 9 * 3600000;
-                    var nameEl = row.querySelector(".col-name");
-                    var targetEl = row.querySelector(".col-target");
-                    var roleEl = targetEl ? targetEl.querySelector(".role") : null;
-                    var target = targetEl ? targetEl.textContent.replace(roleEl ? roleEl.textContent : "", "").trim() : "";
-                    var link = row.querySelector(".col-link a");
-                    items.push({
-                        start: start,
-                        name: nameEl ? nameEl.textContent.trim() : "",
-                        target: target,
-                        note: (m[6] || "").trim(),
-                        href: link ? link.href : "#",
-                        label: link ? link.textContent.trim() : "見る"
-                    });
+                    var start = parseDate(m[1]) + parseTime(m[2]) * 60000, day = broadcastDayOf(start);
+                    push(day, Math.round((start - day) / 60000), (m[3] || "").trim());
+                });
+                var off = {};
+                (row.getAttribute("data-offair") || "").split(";").forEach(function(s) { var d = parseDate(s.trim()); if (d !== null) { off[d] = true; } });
+                (row.getAttribute("data-schedule") || "").split(";").forEach(function(entry) {
+                    var m = entry.trim().match(/^([WBM]):(\S+)(?:\s+(\d{1,2}:\d{2}))?(?:\|(.*))?$/);
+                    if (!m) { return; }
+                    for (var day = firstDay; day < lastDay; day += DAY_MS) {
+                        if (!off[day] && scheduleMatches(m[1], m[2], day)) { push(day, parseTime(m[3]), (m[4] || "").trim()); }
+                    }
                 });
             });
-            items.sort(function(a, b) { return a.start - b.start; });
+            items.sort(function(a, b) {
+                if (a.day !== b.day) { return a.day - b.day; }
+                if ((a.min === null) !== (b.min === null)) { return a.min === null ? -1 : 1; }
+                return a.start - b.start;
+            });
             return items;
         }
 
-        function onairItemHtml(it, now, showDate) {
-            var p = jstParts(it.start);
-            var time = (showDate ? '<span class="onair-date">' + p.m + "/" + p.d + "(" + WEEK[p.w] + ")</span>" : "") + pad2(p.hh) + ":" + pad2(p.mm);
-            var diffMin = (it.start - now) / 60000;
+        function onairItemHtml(it, now, showDate, liveMin) {
+            var p = jstParts(it.day);
+            var time = it.min === null ? "更新" : pad2(Math.floor(it.min / 60)) + ":" + pad2(it.min % 60);
+            if (showDate) { time = '<span class="onair-date">' + p.m + "/" + p.d + "(" + WEEK[p.w] + ")</span>" + time; }
             var status = "", cls = "";
-            if (!showDate) {
-                if (diffMin <= 0 && diffMin > -120) { status = '<span class="onair-status live">配信中</span>'; }
+            if (!showDate && it.min !== null) {
+                var diffMin = (it.start - now) / 60000;
+                if (diffMin <= 0 && diffMin > -liveMin) { status = '<span class="onair-status live">' + (liveMin > 60 ? "配信中" : "放送中") + '</span>'; }
                 else if (diffMin > 0 && diffMin <= 60) { status = '<span class="onair-status soon">あと' + Math.ceil(diffMin) + '分</span>'; }
-                else if (diffMin <= -120) { cls = ' class="done"'; }
+                else if (diffMin <= -liveMin) { cls = ' class="done"'; }
             }
             var sub = it.target + (it.note ? " ／ " + it.note : "");
             return '<li' + cls + '><span class="onair-time">' + time + '</span>' +
@@ -200,34 +245,33 @@
         }
 
         function renderOnair() {
-            var todayEl = document.getElementById("onair-today");
-            var weekEl = document.getElementById("onair-week");
-            if (!todayEl) { return; }
             var now = Date.now();
-            var t = jstParts(now);
-            var dayStart = Date.UTC(t.y, t.m - 1, t.d) - 9 * 3600000;
-            var dayEnd = dayStart + 86400000;
-            var items = collectOnair();
-            var today = items.filter(function(it) { return it.start >= dayStart && it.start < dayEnd; });
-            var week = items.filter(function(it) { return it.start >= dayEnd && it.start < dayEnd + 7 * 86400000; });
+            var today = broadcastDayOf(now), tp = jstParts(today);
+            document.querySelectorAll(".onair-box[data-tab]").forEach(function(box) {
+                var tabId = box.getAttribute("data-tab");
+                var liveMin = +(box.getAttribute("data-live") || 120);
+                var word = box.getAttribute("data-word") || "配信";
+                var items = collectOnair(tabId, today, 8);
+                var todays = items.filter(function(it) { return it.day === today; });
+                var week = items.filter(function(it) { return it.day > today; });
+                box.querySelector(".onair-title").textContent = "📅 今日の" + word + "（" + tp.m + "/" + tp.d + " " + WEEK[tp.w] + "）";
+                box.querySelector(".onair-today").innerHTML = todays.length
+                    ? todays.map(function(it) { return onairItemHtml(it, now, false, liveMin); }).join("")
+                    : '<li class="onair-empty">今日の' + word + '予定はありません</li>';
+                box.querySelector(".onair-week-list").innerHTML = week.length
+                    ? week.map(function(it) { return onairItemHtml(it, now, true, liveMin); }).join("")
+                    : '<li class="onair-empty">予定はまだ登録されていません</li>';
 
-            document.getElementById("onair-title").textContent = "📅 今日の配信（" + t.m + "/" + t.d + " " + WEEK[t.w] + "）";
-            todayEl.innerHTML = today.length
-                ? today.map(function(it) { return onairItemHtml(it, now, false); }).join("")
-                : '<li class="onair-empty">今日の配信予定はありません</li>';
-            weekEl.innerHTML = week.length
-                ? week.map(function(it) { return onairItemHtml(it, now, true); }).join("")
-                : '<li class="onair-empty">予定はまだ登録されていません</li>';
-
-            var btn = document.querySelector('.tab-btn[data-tab="tab-program"]');
-            if (btn) {
-                var badge = btn.querySelector(".tab-badge");
-                var upcoming = today.filter(function(it) { return it.start > now - 120 * 60000; }).length;
-                if (upcoming) {
-                    if (!badge) { badge = document.createElement("span"); badge.className = "tab-badge"; btn.appendChild(badge); }
-                    badge.textContent = upcoming;
-                } else if (badge) { badge.remove(); }
-            }
+                var btn = document.querySelector('.tab-btn[data-tab="' + tabId + '"]');
+                if (btn) {
+                    var badge = btn.querySelector(".tab-badge");
+                    var upcoming = todays.filter(function(it) { return it.min === null || it.start > now - liveMin * 60000; }).length;
+                    if (upcoming) {
+                        if (!badge) { badge = document.createElement("span"); badge.className = "tab-badge"; btn.appendChild(badge); }
+                        badge.textContent = upcoming;
+                    } else if (badge) { badge.remove(); }
+                }
+            });
         }
 
         document.addEventListener("DOMContentLoaded", function() {
@@ -267,6 +311,15 @@
                 <span>無料で聴ける番組のみ表示</span>
             </label>
         </div>
+        <div class="onair-box" data-tab="tab-radio" data-live="30" data-word="放送">
+            <div class="onair-title">📅 今日の放送</div>
+            <ul class="onair-list onair-today"></ul>
+            <details class="onair-week">
+                <summary>この先7日間の予定</summary>
+                <ul class="onair-list onair-week-list"></ul>
+            </details>
+            <div class="onair-note">※いつもの放送・更新の曜日から出しています。特番などでお休みの日は出ないことがあります。深夜の回は「25:00」のように前の日の分として表示（1日の区切りは朝5時）。「更新」は時刻が決まっていない配信です</div>
+        </div>
         <div class="category-section" data-cat="グループ・ユニット">
             <h2>グループ・ユニット</h2>
             <table class="data-table radio-data-table">
@@ -274,25 +327,25 @@
                     <tr><th class="col-target">対象</th><th class="col-name">番組名</th><th class="col-date">最終更新日</th><th class="col-link">リンク</th></tr>
                 </thead>
                 <tbody>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://hibiki-radio.jp/description/llss/detail" data-free-label="響へ" data-all-url="https://hibiki-radio.jp/description/llss/detail" data-all-label="響へ">
+                <tr data-schedule="B:2026/12/30 12:00|響（隔週）" class="radio-row" data-is-free="true" data-free-url="https://hibiki-radio.jp/description/llss/detail" data-free-label="響へ" data-all-url="https://hibiki-radio.jp/description/llss/detail" data-all-label="響へ">
                     <td class="col-target">Aqours</td><td class="col-name">Aqours浦の星女学院RADIO!!!</td><td class="col-date"><span class="date-recent" data-date="2026/12/30">2026/12/30</span></td><td class="col-link"><a href="https://hibiki-radio.jp/description/llss/detail" target="_blank" class="link-button">響へ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://hibiki-radio.jp/description/lldiscover/detail" data-free-label="響へ" data-all-url="https://hibiki-radio.jp/description/lldiscover/detail" data-all-label="響へ">
+                <tr data-schedule="M:1木 12:00|響（毎月第1木曜）" class="radio-row" data-is-free="true" data-free-url="https://hibiki-radio.jp/description/lldiscover/detail" data-free-label="響へ" data-all-url="https://hibiki-radio.jp/description/lldiscover/detail" data-all-label="響へ">
                     <td class="col-target">虹ヶ咲</td><td class="col-name">ラブライブ！虹ヶ咲学園 ～ディスカバー放送室～</td><td class="col-date"><span class="date-normal" data-date="2026/12/03">2026/12/03</span></td><td class="col-link"><a href="https://hibiki-radio.jp/description/lldiscover/detail" target="_blank" class="link-button">響へ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://hibiki-radio.jp/description/anigasaki/detail" data-free-label="響へ" data-all-url="https://hibiki-radio.jp/description/anigasaki/detail" data-all-label="響へ">
+                <tr data-schedule="M:3金 12:00|響（毎月第3金曜）" class="radio-row" data-is-free="true" data-free-url="https://hibiki-radio.jp/description/anigasaki/detail" data-free-label="響へ" data-all-url="https://hibiki-radio.jp/description/anigasaki/detail" data-all-label="響へ">
                     <td class="col-target">虹ヶ咲</td><td class="col-name">TVアニメ『ラブライブ！虹ヶ咲学園スクールアイドル同好会』RADIO アニガサキ！</td><td class="col-date"><span class="date-normal" data-date="2026/12/18">2026/12/18</span></td><td class="col-link"><a href="https://hibiki-radio.jp/description/anigasaki/detail" target="_blank" class="link-button">響へ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://www.youtube.com/playlist?list=PLYpy4kJmEo77cXVsDfzQ6g0ON9WYm4KuA" data-free-label="YouTubeへ" data-all-url="https://www.youtube.com/playlist?list=PLYpy4kJmEo77cXVsDfzQ6g0ON9WYm4KuA" data-all-label="YouTubeへ">
+                <tr data-schedule="W:火 12:00|YouTube" class="radio-row" data-is-free="true" data-free-url="https://www.youtube.com/playlist?list=PLYpy4kJmEo77cXVsDfzQ6g0ON9WYm4KuA" data-free-label="YouTubeへ" data-all-url="https://www.youtube.com/playlist?list=PLYpy4kJmEo77cXVsDfzQ6g0ON9WYm4KuA" data-all-label="YouTubeへ">
                     <td class="col-target">Liella!</td><td class="col-name">ラブライブ！スーパースター!! Liella!ラジオ</td><td class="col-date"><span class="date-recent" data-date="2026/12/29">2026/12/29</span></td><td class="col-link"><a href="https://www.youtube.com/playlist?list=PLYpy4kJmEo77cXVsDfzQ6g0ON9WYm4KuA" target="_blank" class="link-button">YouTubeへ</a></td>
                 </tr>
                 <tr class="radio-row" data-is-free="true" data-free-url="https://www.youtube.com/playlist?list=PLe2bQbHjZFvg" data-free-label="YouTubeへ" data-all-url="https://www.youtube.com/playlist?list=PLe2bQbHjZFvg" data-all-label="YouTubeへ" data-ended="true">
                     <td class="col-target">蓮ノ空</td><td class="col-name">かんかん＆りんりん＆こなこなのみらくら補習室ラジオ THE FINAL <span class="badge-ended">終了</span></td><td class="col-date"><span class="date-normal" data-date="2026/12/27">2026/12/27</span></td><td class="col-link"><a href="https://www.youtube.com/playlist?list=PLe2bQbHjZFvg" target="_blank" class="link-button">YouTubeへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://www.youtube.com/playlist?list=PL-3jtV2TsyS2gtdveKjU8t3Isyp4aZMqT" data-free-label="YouTubeへ" data-all-url="https://www.youtube.com/playlist?list=PL-3jtV2TsyS2gtdveKjU8t3Isyp4aZMqT" data-all-label="YouTubeへ">
+                <tr data-schedule="B:2026/12/16 21:30|YouTube（隔週）" class="radio-row" data-is-free="true" data-free-url="https://www.youtube.com/playlist?list=PL-3jtV2TsyS2gtdveKjU8t3Isyp4aZMqT" data-free-label="YouTubeへ" data-all-url="https://www.youtube.com/playlist?list=PL-3jtV2TsyS2gtdveKjU8t3Isyp4aZMqT" data-all-label="YouTubeへ">
                     <td class="col-target">イキヅライブ!</td><td class="col-name">知らんらんらじお！</td><td class="col-date"><span class="date-normal" data-date="2026/12/16">2026/12/16</span></td><td class="col-link"><a href="https://www.youtube.com/playlist?list=PL-3jtV2TsyS2gtdveKjU8t3Isyp4aZMqT" target="_blank" class="link-button">YouTubeへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/podcast/channels/3b8e4a21-8c11-475d-b2ae-c6e1fd403924" data-free-label="radikoへ" data-all-url="https://radiko.jp/podcast/channels/3b8e4a21-8c11-475d-b2ae-c6e1fd403924" data-all-label="radikoへ">
+                <tr data-schedule="B:2026/12/18 22:00|ポッドキャスト（隔週）" class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/podcast/channels/3b8e4a21-8c11-475d-b2ae-c6e1fd403924" data-free-label="radikoへ" data-all-url="https://radiko.jp/podcast/channels/3b8e4a21-8c11-475d-b2ae-c6e1fd403924" data-all-label="radikoへ">
                     <td class="col-target">AiScream</td><td class="col-name">AiScReamのとろけるタイム♡♡♡</td><td class="col-date"><span class="date-normal" data-date="2026/12/18">2026/12/18</span><span class="guest">ゲスト:星宮じゅりあ、朝陽花菜、湯浅かなえ</span></td><td class="col-link"><a href="https://radiko.jp/podcast/channels/3b8e4a21-8c11-475d-b2ae-c6e1fd403924" target="_blank" class="link-button">radikoへ</a></td>
                 </tr>
                 <tr class="radio-row" data-is-free="true" data-free-url="https://www.youtube.com/@FloweRiRy_Official/videos" data-free-label="YouTubeへ" data-all-url="https://www.youtube.com/@FloweRiRy_Official/videos" data-all-label="YouTubeへ">
@@ -308,13 +361,13 @@
                     <tr><th class="col-target">対象</th><th class="col-name">番組名</th><th class="col-date">最終更新日</th><th class="col-link">リンク</th></tr>
                 </thead>
                 <tbody>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://hibiki-radio.jp/description/tsunradi/detail" data-free-label="響へ" data-all-url="https://hibiki-radio.jp/description/tsunradi/detail" data-all-label="響へ">
+                <tr data-schedule="B:2026/12/30 12:00|響（隔週）" class="radio-row" data-is-free="true" data-free-url="https://hibiki-radio.jp/description/tsunradi/detail" data-free-label="響へ" data-all-url="https://hibiki-radio.jp/description/tsunradi/detail" data-all-label="響へ">
                     <td class="col-target">新田恵海<span class="role">高坂穂乃果役</span></td><td class="col-name">新田恵海のえみゅーじっく♪くるーず☆</td><td class="col-date"><span class="date-recent" data-date="2026/12/30">2026/12/30</span></td><td class="col-link"><a href="https://hibiki-radio.jp/description/tsunradi/detail" target="_blank" class="link-button">響へ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/10030928" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/10030928" data-all-label="radikoへ">
+                <tr data-schedule="W:金 25:00|bayfm" class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/10030928" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/10030928" data-all-label="radikoへ">
                     <td class="col-target">南條愛乃<span class="role">絢瀬絵里役</span></td><td class="col-name">南條愛乃とおしゃべりな夜</td><td class="col-date"><span class="date-recent" data-date="2026/12/25">2026/12/25</span></td><td class="col-link"><a href="https://radiko.jp/r_seasons/10030928" target="_blank" class="link-button">radikoへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/10002758" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/10002758" data-all-label="radikoへ">
+                <tr data-schedule="W:金 20:00|FM GUNMA" class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/10002758" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/10002758" data-all-label="radikoへ">
                     <td class="col-target">内田彩<span class="role">南ことり役</span></td><td class="col-name">うちださんのおうっちー</td><td class="col-date"><span class="date-recent" data-date="2026/12/25">2026/12/25</span></td><td class="col-link"><a href="https://radiko.jp/r_seasons/10002758" target="_blank" class="link-button">radikoへ</a></td>
                 </tr>
                 <tr class="radio-row" data-is-free="false" data-free-url="https://www.gu-morusou.com/" data-free-label="FCへ" data-all-url="https://www.gu-morusou.com/" data-all-label="FCへ">
@@ -333,25 +386,25 @@
                     <tr><th class="col-target">対象</th><th class="col-name">番組名</th><th class="col-date">最終更新日</th><th class="col-link">リンク</th></tr>
                 </thead>
                 <tbody>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://podcasts.apple.com/jp/podcast/%E3%83%A4%E3%83%B3%E3%82%B0%E3%82%BF%E3%82%A6%E3%83%B3a%E4%BC%8A%E6%B3%A2-%EF%BC%91%E5%90%8D%E6%A7%98%E3%82%84%E3%81%A3%E3%81%A6%E3%81%BE%E3%83%BC%E3%81%99/id6819583032" data-free-label="Podcastへ" data-all-url="https://podcasts.apple.com/jp/podcast/%E3%83%A4%E3%83%B3%E3%82%B0%E3%82%BF%E3%82%A6%E3%83%B3a%E4%BC%8A%E6%B3%A2-%EF%BC%91%E5%90%8D%E6%A7%98%E3%82%84%E3%81%A3%E3%81%A6%E3%81%BE%E3%83%BC%E3%81%99/id6819583032" data-all-label="Podcastへ">
+                <tr data-schedule="W:水 23:30|MBSラジオ（ポッドキャストは後日）" class="radio-row" data-is-free="true" data-free-url="https://podcasts.apple.com/jp/podcast/%E3%83%A4%E3%83%B3%E3%82%B0%E3%82%BF%E3%82%A6%E3%83%B3a%E4%BC%8A%E6%B3%A2-%EF%BC%91%E5%90%8D%E6%A7%98%E3%82%84%E3%81%A3%E3%81%A6%E3%81%BE%E3%83%BC%E3%81%99/id6819583032" data-free-label="Podcastへ" data-all-url="https://podcasts.apple.com/jp/podcast/%E3%83%A4%E3%83%B3%E3%82%B0%E3%82%BF%E3%82%A6%E3%83%B3a%E4%BC%8A%E6%B3%A2-%EF%BC%91%E5%90%8D%E6%A7%98%E3%82%84%E3%81%A3%E3%81%A6%E3%81%BE%E3%83%BC%E3%81%99/id6819583032" data-all-label="Podcastへ">
                     <td class="col-target">伊波杏樹<span class="role">高海千歌役</span></td><td class="col-name">ヤングタウンA伊波！1名様やってまーす</td><td class="col-date"><span class="date-normal" data-date="2026/12/16">2026/12/16</span></td><td class="col-link"><a href="https://podcasts.apple.com/jp/podcast/%E3%83%A4%E3%83%B3%E3%82%B0%E3%82%BF%E3%82%A6%E3%83%B3a%E4%BC%8A%E6%B3%A2-%EF%BC%91%E5%90%8D%E6%A7%98%E3%82%84%E3%81%A3%E3%81%A6%E3%81%BE%E3%83%BC%E3%81%99/id6819583032" target="_blank" class="link-button">Podcastへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="false" data-free-url="https://audee-membership.jp/aida-rikako/" data-free-label="" data-all-url="https://audee-membership.jp/aida-rikako/" data-all-label="AuDeeへ">
+                <tr data-schedule="W:火 27:00|TOKYO FM;W:日 22:00|AuDeeメンバーシップ限定" class="radio-row" data-is-free="false" data-free-url="https://audee-membership.jp/aida-rikako/" data-free-label="" data-all-url="https://audee-membership.jp/aida-rikako/" data-all-label="AuDeeへ">
                     <td class="col-target">逢田梨香子<span class="role">桜内梨子役</span></td><td class="col-name">逢田梨香子のORDINARY RADIO</td><td class="col-date"><span class="date-recent" data-date="2026/12/30">2026/12/30</span></td><td class="col-link"><a href="https://audee-membership.jp/aida-rikako/" target="_blank" class="link-button">AuDeeへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/10032649" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/10032649" data-all-label="radikoへ">
+                <tr data-schedule="W:月 22:30|interfm" class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/10032649" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/10032649" data-all-label="radikoへ">
                     <td class="col-target">小宮有紗<span class="role">黒澤ダイヤ役</span></td><td class="col-name">小宮有紗のそんな日もありさ</td><td class="col-date"><span class="date-recent" data-date="2026/12/28">2026/12/28</span></td><td class="col-link"><a href="https://radiko.jp/r_seasons/10032649" target="_blank" class="link-button">radikoへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/10012918" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/10012918" data-all-label="radikoへ">
+                <tr data-schedule="W:水 24:30|NACK5" class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/10012918" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/10012918" data-all-label="radikoへ">
                     <td class="col-target">斉藤朱夏<span class="role">渡辺曜役</span></td><td class="col-name">斉藤朱夏 しゅかラジ!を聴く</td><td class="col-date"><span class="date-recent" data-date="2026/12/23">2026/12/23</span></td><td class="col-link"><a href="https://radiko.jp/r_seasons/10012918" target="_blank" class="link-button">radikoへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="false" data-free-url="https://audee-membership.jp/aika-kobayashi" data-free-label="" data-all-url="https://audee-membership.jp/aika-kobayashi" data-all-label="AuDeeへ">
+                <tr data-schedule="W:土|AuDee" class="radio-row" data-is-free="false" data-free-url="https://audee-membership.jp/aika-kobayashi" data-free-label="" data-all-url="https://audee-membership.jp/aika-kobayashi" data-all-label="AuDeeへ">
                     <td class="col-target">小林愛香<span class="role">津島善子役</span></td><td class="col-name">小林愛香のきゃんがきゅんと</td><td class="col-date"><span class="date-recent" data-date="2026/12/26">2026/12/26</span></td><td class="col-link"><a href="https://audee-membership.jp/aika-kobayashi" target="_blank" class="link-button">AuDeeへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/#!/search/live?key=%E5%B0%8F%E6%9E%97%E6%84%9B%E9%A6%99%E3%81%AE%E3%83%A8%E3%83%AB%E3%83%92%E3%83%A3%E3%83%A9" data-free-label="radikoへ" data-all-url="https://radiko.jp/#!/search/live?key=%E5%B0%8F%E6%9E%97%E6%84%9B%E9%A6%99%E3%81%AE%E3%83%A8%E3%83%AB%E3%83%92%E3%83%A3%E3%83%A9" data-all-label="radikoへ">
+                <tr data-schedule="W:水 21:00|SBSラジオ" class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/#!/search/live?key=%E5%B0%8F%E6%9E%97%E6%84%9B%E9%A6%99%E3%81%AE%E3%83%A8%E3%83%AB%E3%83%92%E3%83%A3%E3%83%A9" data-free-label="radikoへ" data-all-url="https://radiko.jp/#!/search/live?key=%E5%B0%8F%E6%9E%97%E6%84%9B%E9%A6%99%E3%81%AE%E3%83%A8%E3%83%AB%E3%83%92%E3%83%A3%E3%83%A9" data-all-label="radikoへ">
                     <td class="col-target">小林愛香<span class="role">津島善子役</span></td><td class="col-name">小林愛香のヨルヒャラ！</td><td class="col-date"><span class="date-recent" data-date="2026/12/23">2026/12/23</span></td><td class="col-link"><a href="https://radiko.jp/#!/search/live?key=%E5%B0%8F%E6%9E%97%E6%84%9B%E9%A6%99%E3%81%AE%E3%83%A8%E3%83%AB%E3%83%92%E3%83%A3%E3%83%A9" target="_blank" class="link-button">radikoへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://www.onsen.ag/program/aina" data-free-label="音泉へ" data-all-url="https://www.onsen.ag/program/aina" data-all-label="音泉へ">
+                <tr data-schedule="B:2026/12/25|音泉（隔週）" class="radio-row" data-is-free="true" data-free-url="https://www.onsen.ag/program/aina" data-free-label="音泉へ" data-all-url="https://www.onsen.ag/program/aina" data-all-label="音泉へ">
                     <td class="col-target">鈴木愛奈<span class="role">小原鞠莉役</span></td><td class="col-name">鈴木愛奈のring A radio</td><td class="col-date"><span class="date-recent" data-date="2026/12/25">2026/12/25</span></td><td class="col-link"><a href="https://www.onsen.ag/program/aina" target="_blank" class="link-button">音泉へ</a></td>
                 </tr>
                 <tr class="radio-row" data-is-free="true" data-free-url="https://www.onsen.ag/program/ainamiharu" data-free-label="音泉へ" data-all-url="https://www.onsen.ag/program/ainamiharu" data-all-label="音泉へ">
@@ -367,31 +420,31 @@
                     <tr><th class="col-target">対象</th><th class="col-name">番組名</th><th class="col-date">最終更新日</th><th class="col-link">リンク</th></tr>
                 </thead>
                 <tbody>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://qlover.jp/aguponponpon" data-free-label="QloveRへ" data-all-url="https://qlover.jp/aguponponpon" data-all-label="QloveRへ">
+                <tr data-schedule="M:1火 27:00|文化放送" class="radio-row" data-is-free="true" data-free-url="https://qlover.jp/aguponponpon" data-free-label="QloveRへ" data-all-url="https://qlover.jp/aguponponpon" data-all-label="QloveRへ">
                     <td class="col-target">大西亜玖璃<span class="role">上原歩夢役</span></td><td class="col-name">大西亜玖璃のPONPONPON!!</td><td class="col-date"><span class="date-recent" data-date="2026/12/26">2026/12/26</span><span class="guest">ゲスト:降幡愛</span></td><td class="col-link"><a href="https://qlover.jp/aguponponpon" target="_blank" class="link-button">QloveRへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://www.onsen.ag/program/kaori" data-free-label="音泉へ" data-all-url="https://www.onsen.ag/program/kaori" data-all-label="音泉へ">
+                <tr data-schedule="B:2026/12/21|音泉（隔週）" class="radio-row" data-is-free="true" data-free-url="https://www.onsen.ag/program/kaori" data-free-label="音泉へ" data-all-url="https://www.onsen.ag/program/kaori" data-all-label="音泉へ">
                     <td class="col-target">前田佳織里<span class="role">桜坂しずく役</span></td><td class="col-name">前田佳織里のほんとのかおり</td><td class="col-date"><span class="date-recent" data-date="2026/12/21">2026/12/21</span></td><td class="col-link"><a href="https://www.onsen.ag/program/kaori" target="_blank" class="link-button">音泉へ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://qlover.jp/monst" data-free-label="QloveRへ" data-all-url="https://qlover.jp/monst" data-all-label="QloveRへ">
+                <tr data-schedule="W:金 25:30|文化放送" class="radio-row" data-is-free="true" data-free-url="https://qlover.jp/monst" data-free-label="QloveRへ" data-all-url="https://qlover.jp/monst" data-all-label="QloveRへ">
                     <td class="col-target">前田佳織里<span class="role">桜坂しずく役</span></td><td class="col-name">指出毬亜・前田佳織里の今夜もモンストップ！</td><td class="col-date"><span class="date-recent" data-date="2026/12/25">2026/12/25</span></td><td class="col-link"><a href="https://qlover.jp/monst" target="_blank" class="link-button">QloveRへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://hibiki-radio.jp/description/ohitori/detail" data-free-label="響へ" data-all-url="https://hibiki-radio.jp/description/ohitori/detail" data-all-label="響へ">
+                <tr data-schedule="B:2026/12/17 17:00|響（隔週）" class="radio-row" data-is-free="true" data-free-url="https://hibiki-radio.jp/description/ohitori/detail" data-free-label="響へ" data-all-url="https://hibiki-radio.jp/description/ohitori/detail" data-all-label="響へ">
                     <td class="col-target">久保田未夢<span class="role">朝香果林役</span></td><td class="col-name">久保田未夢 おひとり様ラジオ</td><td class="col-date"><span class="date-normal" data-date="2026/12/17">2026/12/17</span></td><td class="col-link"><a href="https://hibiki-radio.jp/description/ohitori/detail" target="_blank" class="link-button">響へ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="false" data-free-url="" data-free-label="" data-all-url="https://audee-membership.jp/coco-hayashi" data-all-label="AuDeeへ">
+                <tr data-schedule="W:金 22:00|AuDeeメンバーシップ" class="radio-row" data-is-free="false" data-free-url="" data-free-label="" data-all-url="https://audee-membership.jp/coco-hayashi" data-all-label="AuDeeへ">
                     <td class="col-target">林鼓子<span class="role">優木せつ菜役</span></td><td class="col-name">林鼓子のメゾンド・ココ</td><td class="col-date"><span class="date-recent" data-date="2026/12/25">2026/12/25</span></td><td class="col-link"><a href="https://audee-membership.jp/coco-hayashi" target="_blank" class="link-button">AuDeeへ</a></td>
                 </tr>
                 <tr class="radio-row" data-is-free="true" data-free-url="https://www.onsen.ag/program/tricolor" data-free-label="音泉へ" data-all-url="https://www.onsen.ag/program/tricolor" data-all-label="音泉へ">
                     <td class="col-target">林鼓子<span class="role">優木せつ菜役</span></td><td class="col-name">礒部花凜・土屋李央・林鼓子 トリコロールカラー</td><td class="col-date"><span class="date-normal" data-date="2026/11/19">2026/11/19</span></td><td class="col-link"><a href="https://www.onsen.ag/program/tricolor" target="_blank" class="link-button">音泉へ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://www.onsen.ag/program/maria" data-free-label="音泉へ" data-all-url="https://www.onsen.ag/program/maria" data-all-label="音泉へ">
+                <tr data-schedule="B:2026/12/18|音泉（隔週）" class="radio-row" data-is-free="true" data-free-url="https://www.onsen.ag/program/maria" data-free-label="音泉へ" data-all-url="https://www.onsen.ag/program/maria" data-all-label="音泉へ">
                     <td class="col-target">指出毬亜<span class="role">エマ・ヴェルデ役</span></td><td class="col-name">指出毬亜 MySpace</td><td class="col-date"><span class="date-normal" data-date="2026/12/18">2026/12/18</span></td><td class="col-link"><a href="https://www.onsen.ag/program/maria" target="_blank" class="link-button">音泉へ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="false" data-free-url="" data-free-label="" data-all-url="https://audee-membership.jp/tanaka-chiemi" data-all-label="AuDeeへ">
+                <tr data-schedule="B:2026/12/18|AuDee（隔週）" class="radio-row" data-is-free="false" data-free-url="" data-free-label="" data-all-url="https://audee-membership.jp/tanaka-chiemi" data-all-label="AuDeeへ">
                     <td class="col-target">田中ちえ美<span class="role">天王寺璃奈役</span></td><td class="col-name">田中ちえ美のたなかのカナタ！</td><td class="col-date"><span class="date-normal" data-date="2026/12/18">2026/12/18</span></td><td class="col-link"><a href="https://audee-membership.jp/tanaka-chiemi" target="_blank" class="link-button">AuDeeへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="false" data-free-url="" data-free-label="" data-all-url="https://audee-membership.jp/koizumi-moeka" data-all-label="AuDeeへ">
+                <tr data-schedule="W:木 20:00|AuDeeメンバーシップ" class="radio-row" data-is-free="false" data-free-url="" data-free-label="" data-all-url="https://audee-membership.jp/koizumi-moeka" data-all-label="AuDeeへ">
                     <td class="col-target">小泉萌香<span class="role">三船栞子役</span></td><td class="col-name">小泉萌香の幸せ分けてください！</td><td class="col-date"><span class="date-recent" data-date="2026/12/24">2026/12/24</span></td><td class="col-link"><a href="https://audee-membership.jp/koizumi-moeka" target="_blank" class="link-button">AuDeeへ</a></td>
                 </tr>
                 </tbody>
@@ -404,34 +457,34 @@
                     <tr><th class="col-target">対象</th><th class="col-name">番組名</th><th class="col-date">最終更新日</th><th class="col-link">リンク</th></tr>
                 </thead>
                 <tbody>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/10022491" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/10022491" data-all-label="radikoへ">
+                <tr data-schedule="W:水 27:30|文化放送" class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/10022491" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/10022491" data-all-label="radikoへ">
                     <td class="col-target">伊達さゆり<span class="role">澁谷かのん役</span></td><td class="col-name">伊達さゆりの 伊達にラジオやってません！！！</td><td class="col-date"><span class="date-recent" data-date="2026/12/23">2026/12/23</span></td><td class="col-link"><a href="https://radiko.jp/r_seasons/10022491" target="_blank" class="link-button">radikoへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="false" data-free-url="" data-free-label="" data-all-url="https://audee-membership.jp/liyuu/" data-all-label="AuDeeへ">
+                <tr data-schedule="W:金|AuDee" class="radio-row" data-is-free="false" data-free-url="" data-free-label="" data-all-url="https://audee-membership.jp/liyuu/" data-all-label="AuDeeへ">
                     <td class="col-target">Liyuu<span class="role">唐可可役</span></td><td class="col-name">Liyuuのはつらじ にゅ！</td><td class="col-date"><span class="date-recent" data-date="2026/12/25">2026/12/25</span></td><td class="col-link"><a href="https://audee-membership.jp/liyuu/" target="_blank" class="link-button">AuDeeへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://www.onsen.ag/program/nako" data-free-label="音泉へ" data-all-url="https://www.onsen.ag/program/nako" data-all-label="音泉へ">
+                <tr data-schedule="B:2026/12/30|音泉（隔週）" class="radio-row" data-is-free="true" data-free-url="https://www.onsen.ag/program/nako" data-free-label="音泉へ" data-all-url="https://www.onsen.ag/program/nako" data-all-label="音泉へ">
                     <td class="col-target">岬なこ<span class="role">嵐千砂都役</span></td><td class="col-name">岬なこのそんなこんなこラジオ！</td><td class="col-date"><span class="date-recent" data-date="2026/12/30">2026/12/30</span></td><td class="col-link"><a href="https://www.onsen.ag/program/nako" target="_blank" class="link-button">音泉へ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://www.onsen.ag/program/nagisa-sa" data-free-label="音泉へ" data-all-url="https://www.onsen.ag/program/nagisa-sa" data-all-label="音泉へ">
+                <tr data-schedule="B:2026/12/23|音泉（隔週）" class="radio-row" data-is-free="true" data-free-url="https://www.onsen.ag/program/nagisa-sa" data-free-label="音泉へ" data-all-url="https://www.onsen.ag/program/nagisa-sa" data-all-label="音泉へ">
                     <td class="col-target">青山なぎさ<span class="role">葉月恋役</span></td><td class="col-name">青山なぎさのさ！</td><td class="col-date"><span class="date-recent" data-date="2026/12/23">2026/12/23</span></td><td class="col-link"><a href="https://www.onsen.ag/program/nagisa-sa" target="_blank" class="link-button">音泉へ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://www.interfm.co.jp/yohukashirecord" data-free-label="番組HPへ" data-all-url="https://www.interfm.co.jp/yohukashirecord" data-all-label="番組HPへ">
+                <tr data-schedule="W:火 25:00|interfm;W:土 22:30|LOVE FM" class="radio-row" data-is-free="true" data-free-url="https://www.interfm.co.jp/yohukashirecord" data-free-label="番組HPへ" data-all-url="https://www.interfm.co.jp/yohukashirecord" data-all-label="番組HPへ">
                     <td class="col-target">青山なぎさ<span class="role">葉月恋役</span></td><td class="col-name">日本直販presents 青山なぎさの夜ふかしレコード</td><td class="col-date"><span class="date-recent" data-date="2026/12/29">2026/12/29</span></td><td class="col-link"><a href="https://www.interfm.co.jp/yohukashirecord" target="_blank" class="link-button">番組HPへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://www.youtube.com/playlist?list=PLlP-aKKe1ZXO_YgXz6dn0gO3P38lN6HIs" data-free-label="YouTubeへ" data-all-url="https://www.youtube.com/playlist?list=PLlP-aKKe1ZXO_YgXz6dn0gO3P38lN6HIs" data-all-label="YouTubeへ">
+                <tr data-schedule="W:金 19:00|QloveR・YouTube" class="radio-row" data-is-free="true" data-free-url="https://www.youtube.com/playlist?list=PLlP-aKKe1ZXO_YgXz6dn0gO3P38lN6HIs" data-free-label="YouTubeへ" data-all-url="https://www.youtube.com/playlist?list=PLlP-aKKe1ZXO_YgXz6dn0gO3P38lN6HIs" data-all-label="YouTubeへ">
                     <td class="col-target">鈴原希実<span class="role">桜小路きな子役</span></td><td class="col-name">鈴原希実の明日はなんしちょっと？</td><td class="col-date"><span class="date-recent" data-date="2026/12/25">2026/12/25</span></td><td class="col-link"><a href="https://www.youtube.com/playlist?list=PLlP-aKKe1ZXO_YgXz6dn0gO3P38lN6HIs" target="_blank" class="link-button">YouTubeへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://www.youtube.com/@JOQR_EXTEND/videos" data-free-label="YouTubeへ" data-all-url="https://www.youtube.com/@JOQR_EXTEND/videos" data-all-label="YouTubeへ">
+                <tr data-schedule="W:水 22:00|YouTube" class="radio-row" data-is-free="true" data-free-url="https://www.youtube.com/@JOQR_EXTEND/videos" data-free-label="YouTubeへ" data-all-url="https://www.youtube.com/@JOQR_EXTEND/videos" data-all-label="YouTubeへ">
                     <td class="col-target">薮島朱音<span class="role">米女メイ役</span></td><td class="col-name">薮島朱音の強くなるラジオ</td><td class="col-date"><span class="date-recent" data-date="2026/12/23">2026/12/23</span></td><td class="col-link"><a href="https://www.youtube.com/@JOQR_EXTEND/videos" target="_blank" class="link-button">YouTubeへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="false" data-free-url="" data-free-label="" data-all-url="https://audee-membership.jp/okuma-wakana" data-all-label="AuDeeへ">
+                <tr data-schedule="W:木|AuDee" class="radio-row" data-is-free="false" data-free-url="" data-free-label="" data-all-url="https://audee-membership.jp/okuma-wakana" data-all-label="AuDeeへ">
                     <td class="col-target">大熊和奏<span class="role">若菜四季役</span></td><td class="col-name">大熊和奏 朝のささやき</td><td class="col-date"><span class="date-recent" data-date="2026/12/24">2026/12/24</span></td><td class="col-link"><a href="https://audee-membership.jp/okuma-wakana" target="_blank" class="link-button">AuDeeへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="false" data-free-url="" data-free-label="" data-all-url="https://audee-membership.jp/emori-aya" data-all-label="AuDeeへ">
+                <tr data-schedule="W:木|AuDee" class="radio-row" data-is-free="false" data-free-url="" data-free-label="" data-all-url="https://audee-membership.jp/emori-aya" data-all-label="AuDeeへ">
                     <td class="col-target">絵森彩<span class="role">鬼塚夏美役</span></td><td class="col-name">えもりん家によっちゃばれ！</td><td class="col-date"><span class="date-recent" data-date="2026/12/24">2026/12/24</span></td><td class="col-link"><a href="https://audee-membership.jp/emori-aya" target="_blank" class="link-button">AuDeeへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://qlover.jp/sakakura" data-free-label="QloveRへ" data-all-url="https://qlover.jp/sakakura" data-all-label="QloveRへ">
+                <tr data-schedule="M:5火 27:00|文化放送" class="radio-row" data-is-free="true" data-free-url="https://qlover.jp/sakakura" data-free-label="QloveRへ" data-all-url="https://qlover.jp/sakakura" data-all-label="QloveRへ">
                     <td class="col-target">坂倉花<span class="role">鬼塚冬毬役</span></td><td class="col-name">坂倉花のにゃんとかなれば！まぁいっか！</td><td class="col-date"><span class="date-normal" data-date="2026/12/09">2026/12/09</span></td><td class="col-link"><a href="https://qlover.jp/sakakura" target="_blank" class="link-button">QloveRへ</a></td>
                 </tr>
                 </tbody>
@@ -447,31 +500,31 @@
                 <tr class="radio-row" data-is-free="true" data-free-url="https://fcchannel.re-tapirs.com/fc_channel/nirebiyori/?mode=movie" data-free-label="チャンネルへ" data-all-url="https://fcchannel.re-tapirs.com/fc_channel/nirebiyori/?mode=movie" data-all-label="チャンネルへ">
                     <td class="col-target">楡井希実<span class="role">日野下花帆役</span></td><td class="col-name">にれ日和THEATER</td><td class="col-date"><span class="date-normal">随時</span></td><td class="col-link"><a href="https://fcchannel.re-tapirs.com/fc_channel/nirebiyori/?mode=movie" target="_blank" class="link-button">チャンネルへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/48642" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/48642" data-all-label="radikoへ">
+                <tr data-schedule="W:金 20:00|FM長崎;W:月 27:30|TOKYO FM" class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/48642" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/48642" data-all-label="radikoへ">
                     <td class="col-target">野中ここな<span class="role">村野さやか役</span></td><td class="col-name">野中ここなのノナカの野望</td><td class="col-date"><span class="date-recent" data-date="2026/12/28">2026/12/28</span></td><td class="col-link"><a href="https://radiko.jp/r_seasons/48642" target="_blank" class="link-button">radikoへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="false" data-free-url="" data-free-label="" data-all-url="https://audee-membership.jp/hanamiya-nina" data-all-label="AuDeeへ">
+                <tr data-schedule="W:金|AuDee" class="radio-row" data-is-free="false" data-free-url="" data-free-label="" data-all-url="https://audee-membership.jp/hanamiya-nina" data-all-label="AuDeeへ">
                     <td class="col-target">花宮初奈<span class="role">乙宗梢役</span></td><td class="col-name">217find!</td><td class="col-date"><span class="date-recent" data-date="2026/12/25">2026/12/25</span></td><td class="col-link"><a href="https://audee-membership.jp/hanamiya-nina" target="_blank" class="link-button">AuDeeへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://www.onsen.ag/program/ktk" data-free-label="音泉へ" data-all-url="https://www.onsen.ag/program/ktk" data-all-label="音泉へ">
+                <tr data-schedule="B:2026/12/22|音泉（隔週）" class="radio-row" data-is-free="true" data-free-url="https://www.onsen.ag/program/ktk" data-free-label="音泉へ" data-all-url="https://www.onsen.ag/program/ktk" data-all-label="音泉へ">
                     <td class="col-target">佐々木琴子<span class="role">夕霧綴理役</span></td><td class="col-name">佐々木琴子のここだけのこと</td><td class="col-date"><span class="date-recent" data-date="2026/12/22">2026/12/22</span></td><td class="col-link"><a href="https://www.onsen.ag/program/ktk" target="_blank" class="link-button">音泉へ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://www.onsen.ag/program/kona" data-free-label="音泉へ" data-all-url="https://www.onsen.ag/program/kona" data-all-label="音泉へ">
+                <tr data-schedule="B:2026/12/28|音泉（隔週）" class="radio-row" data-is-free="true" data-free-url="https://www.onsen.ag/program/kona" data-free-label="音泉へ" data-all-url="https://www.onsen.ag/program/kona" data-all-label="音泉へ">
                     <td class="col-target">月音こな<span class="role">藤島慈役</span></td><td class="col-name">月音こなのつきねびより</td><td class="col-date"><span class="date-recent" data-date="2026/12/28">2026/12/28</span></td><td class="col-link"><a href="https://www.onsen.ag/program/kona" target="_blank" class="link-button">音泉へ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://hibiki-radio.jp/description/khsn/detail" data-free-label="響へ" data-all-url="https://hibiki-radio.jp/description/khsn/detail" data-all-label="響へ">
+                <tr data-schedule="B:2026/12/22 12:00|響（隔週）" class="radio-row" data-is-free="true" data-free-url="https://hibiki-radio.jp/description/khsn/detail" data-free-label="響へ" data-all-url="https://hibiki-radio.jp/description/khsn/detail" data-all-label="響へ">
                     <td class="col-target">櫻井陽菜<span class="role">百生吟子役</span></td><td class="col-name">かのんとひなの成長日記</td><td class="col-date"><span class="date-recent" data-date="2026/12/22">2026/12/22</span></td><td class="col-link"><a href="https://hibiki-radio.jp/description/khsn/detail" target="_blank" class="link-button">響へ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/10029223" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/10029223" data-all-label="radikoへ">
+                <tr data-schedule="W:月 28:00|文化放送" class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/10029223" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/10029223" data-all-label="radikoへ">
                     <td class="col-target">葉山風花<span class="role">徒町小鈴役</span></td><td class="col-name">葉山風花のHappy Lucky!</td><td class="col-date"><span class="date-recent" data-date="2026/12/28">2026/12/28</span></td><td class="col-link"><a href="https://radiko.jp/r_seasons/10029223" target="_blank" class="link-button">radikoへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/52910" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/52910" data-all-label="radikoへ">
+                <tr data-schedule="W:火 27:30|TOKYO FM" class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/52910" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/52910" data-all-label="radikoへ">
                     <td class="col-target">来栖りん<span class="role">安養寺姫芽役</span></td><td class="col-name">来栖りんの異議あり！</td><td class="col-date"><span class="date-recent" data-date="2026/12/29">2026/12/29</span></td><td class="col-link"><a href="https://radiko.jp/r_seasons/52910" target="_blank" class="link-button">radikoへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/10031028" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/10031028" data-all-label="radikoへ">
+                <tr data-schedule="W:水 27:30|文化放送" class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/10031028" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/10031028" data-all-label="radikoへ">
                     <td class="col-target">三宅美羽<span class="role">セラス 柳田 リリエンフェルト役</span></td><td class="col-name">三宅美羽のみみぺこ</td><td class="col-date"><span class="date-recent" data-date="2026/12/24">2026/12/24</span></td><td class="col-link"><a href="https://radiko.jp/r_seasons/10031028" target="_blank" class="link-button">radikoへ</a></td>
                 </tr>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://www.interfm.co.jp/amawave" data-free-label="番組HPへ" data-all-url="https://www.interfm.co.jp/amawave" data-all-label="番組HPへ">
+                <tr data-schedule="W:火 25:30|interfm" class="radio-row" data-is-free="true" data-free-url="https://www.interfm.co.jp/amawave" data-free-label="番組HPへ" data-all-url="https://www.interfm.co.jp/amawave" data-all-label="番組HPへ">
                     <td class="col-target">進藤あまね<span class="role">桂城泉役</span></td><td class="col-name">進藤あまねのAMANEW~WAVE</td><td class="col-date"><span class="date-recent" data-date="2026/12/29">2026/12/29</span></td><td class="col-link"><a href="https://www.interfm.co.jp/amawave" target="_blank" class="link-button">番組HPへ</a></td>
                 </tr>
                 </tbody>
@@ -484,7 +537,7 @@
                     <tr><th class="col-target">対象</th><th class="col-name">番組名</th><th class="col-date">最終更新日</th><th class="col-link">リンク</th></tr>
                 </thead>
                 <tbody>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://qlover.jp/enrina" data-free-label="QloveRへ" data-all-url="https://qlover.jp/enrina" data-all-label="QloveRへ">
+                <tr data-schedule="W:火 26:30|文化放送;W:土 22:00|QloveR" class="radio-row" data-is-free="true" data-free-url="https://qlover.jp/enrina" data-free-label="QloveRへ" data-all-url="https://qlover.jp/enrina" data-all-label="QloveRへ">
                     <td class="col-target">遠藤璃菜<span class="role">麻布麻衣役</span></td><td class="col-name">遠藤璃菜のちょっと寄り道してく？</td><td class="col-date"><span class="date-recent" data-date="2026/12/29">2026/12/29</span><span class="guest">ゲスト:大熊和奏</span></td><td class="col-link"><a href="https://qlover.jp/enrina" target="_blank" class="link-button">QloveRへ</a></td>
                 </tr>
                 </tbody>
@@ -497,7 +550,7 @@
                     <tr><th class="col-target">対象</th><th class="col-name">番組名</th><th class="col-date">最終更新日</th><th class="col-link">リンク</th></tr>
                 </thead>
                 <tbody>
-                <tr class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/10030631" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/10030631" data-all-label="radikoへ">
+                <tr data-schedule="W:土 25:15|ラジオ関西" class="radio-row" data-is-free="true" data-free-url="https://radiko.jp/r_seasons/10030631" data-free-label="radikoへ" data-all-url="https://radiko.jp/r_seasons/10030631" data-all-label="radikoへ">
                     <td class="col-target">河瀬詩<span class="role">斎藤ニコル役</span></td><td class="col-name">河瀬詩の泡沫らじお-UTAKATA RADIO-</td><td class="col-date"><span class="date-recent" data-date="2026/12/26">2026/12/26</span></td><td class="col-link"><a href="https://radiko.jp/r_seasons/10030631" target="_blank" class="link-button">radikoへ</a></td>
                 </tr>
                 </tbody>
@@ -507,12 +560,12 @@
 
     <!-- 個別番組タブ -->
     <div id="tab-program" class="tab-pane">
-        <div class="onair-box">
-            <div class="onair-title" id="onair-title">📅 今日の配信</div>
-            <ul class="onair-list" id="onair-today"></ul>
+        <div class="onair-box" data-tab="tab-program" data-live="120" data-word="配信">
+            <div class="onair-title">📅 今日の配信</div>
+            <ul class="onair-list onair-today"></ul>
             <details class="onair-week">
                 <summary>この先7日間の予定</summary>
-                <ul class="onair-list" id="onair-week"></ul>
+                <ul class="onair-list onair-week-list"></ul>
             </details>
             <div class="onair-note">※時刻は配信ページの開始（開場）時刻。予定は毎日の更新チェックで追加しています</div>
         </div>
